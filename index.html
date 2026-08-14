@@ -11,6 +11,14 @@
 		<base href="{{ site.baseurl }}" />
 	</head>
 	<body>
+        <div id="loading">
+            <div class="spinner">
+                <div class="dot1"></div>
+                <div class="dot2"></div>
+            </div>
+            <div class="label">Loading</div>
+        </div>
+
         <div id="mySidebar" class="sidebar">
             <a href="javascript:void(0)" class="closebtn" onclick="closeNav()">×</a>
             <h3>Controls</h3>
@@ -51,13 +59,26 @@
 
 			// import Stats from '{{ site.baseurl }}/jsm/libs/stats.module.js';
 
-            import { PLYLoader } from '/CAMLab-western-chamber/jsm/loaders/PLYLoader.js';
-            
+            import { GLTFLoader } from '/CAMLab-western-chamber/jsm/loaders/GLTFLoader.js';
+
+            import { DRACOLoader } from '/CAMLab-western-chamber/jsm/loaders/DRACOLoader.js';
+
             import { OrbitControls } from '/CAMLab-western-chamber/jsm/controls/OrbitControls.js';
+
+            const BASE = '/CAMLab-western-chamber/';
 
 			let container, stats;
 
 			let camera, cameraTarget, controls, scene, renderer;
+
+            // Fade-in reveal state. The mesh is added invisible and eased in once
+            // every asset has finished loading.
+            let vase = null;
+            let revealStart = 0;
+
+            const REVEAL_MS = 900;
+            const SCALE_FROM = 0.47;
+            const SCALE_TO = 0.5;
 
 			init();
 			animate();
@@ -87,30 +108,59 @@
 
 				plane.receiveShadow = true;
 
-                const textureLoader = new THREE.TextureLoader();
-                const texture = textureLoader.load( '/CAMLab-western-chamber/models/texture.png' );
-				// PLY file
+                // Assets. A shared LoadingManager lets us reveal the scene only
+                // once both the geometry and the texture have arrived, so the
+                // vase never appears untextured for a frame.
 
-				const loader = new PLYLoader();
-				loader.load( '/CAMLab-western-chamber/models/mesh.ply', function ( geometry ) { //ascii format
+                const manager = new THREE.LoadingManager();
+                manager.onLoad = startReveal;
+                manager.onError = showError;
 
-					geometry.computeVertexNormals();
+                const textureLoader = new THREE.TextureLoader( manager );
+                const texture = textureLoader.load( BASE + 'models/texture' + textureFormat() );
 
-                    const material = new THREE.MeshBasicMaterial( { map: texture } )
-					const mesh = new THREE.Mesh( geometry, material );
+                // The atlas is authored colour, not linear data, so it has to be
+                // tagged sRGB for the renderer's output encoding to be correct.
+                texture.encoding = THREE.sRGBEncoding;
+
+                // flipY stays at its default: the UVs in mesh.glb are the raw PLY
+                // texcoords, so the atlas is sampled exactly as it was before.
+                texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+
+                // Draco-compressed glTF. mesh.ply is kept in the repo as the
+                // archival original; models/mesh.glb is the delivery copy.
+
+                const dracoLoader = new DRACOLoader();
+                dracoLoader.setDecoderPath( BASE + 'jsm/libs/draco/' );
+
+                const loader = new GLTFLoader( manager );
+                loader.setDRACOLoader( dracoLoader );
+
+                loader.load( BASE + 'models/mesh.glb', function ( gltf ) {
+
+                    const geometry = gltf.scene.getObjectByProperty( 'type', 'Mesh' ).geometry;
+
+                    // No computeVertexNormals(): MeshBasicMaterial is unlit and
+                    // never reads normals, and the mesh has ~3.9M corners.
+
+                    const material = new THREE.MeshBasicMaterial( { map: texture, transparent: true, opacity: 0 } );
+                    const mesh = new THREE.Mesh( geometry, material );
 
                     // mesh.rotation.z = Math.PI / 2;
                     mesh.rotation.z = 1.582;
                     mesh.position.y = - 3.5;
                     mesh.position.z = 6.385;
-					mesh.scale.multiplyScalar( 0.5 );
+                    mesh.scale.setScalar( SCALE_FROM );
 
-					mesh.castShadow = true;
-					mesh.receiveShadow = true;
+                    mesh.castShadow = true;
+                    mesh.receiveShadow = true;
 
-					scene.add( mesh );
+                    scene.add( mesh );
+                    vase = mesh;
 
-				} );
+                    dracoLoader.dispose();
+
+                } );
 
 
 				// Lights
@@ -123,12 +173,21 @@
 				// renderer
 
 				// renderer = new THREE.WebGLRenderer( { antialias: true } );
-				renderer.setPixelRatio( window.devicePixelRatio );
+
+                // Cap the pixel ratio: on a 3x display the uncapped value costs
+                // 9x the fragments for a difference nobody can see.
+				renderer.setPixelRatio( Math.min( window.devicePixelRatio, 2 ) );
 				renderer.setSize( window.innerWidth, window.innerHeight );
 				renderer.outputEncoding = THREE.sRGBEncoding;
 
                 renderer.shadowMap.enabled = true;
                 renderer.shadowMap.type = THREE.PCFSoftShadowMap; // default THREE.PCFShadowMap
+
+                // The vase and the lights never move (autoRotate orbits the camera,
+                // not the scene), so the shadow map is static. Bake it once after
+                // load instead of re-rasterising 1.3M triangles into two shadow
+                // maps on every single frame.
+                renderer.shadowMap.autoUpdate = false;
 
                 container.appendChild( renderer.domElement );
                 
@@ -160,6 +219,66 @@
 
 			}
 
+            // WebP is roughly a third the size of the JPEG fallback here. The
+            // canvas probe is synchronous and tracks real decode support.
+            function textureFormat() {
+
+                const canvas = document.createElement( 'canvas' );
+                canvas.width = canvas.height = 1;
+                const webp = canvas.toDataURL( 'image/webp' ).indexOf( 'data:image/webp' ) === 0;
+                return webp ? '.webp' : '.jpg';
+
+            }
+
+            function startReveal() {
+
+                if ( ! vase ) return;
+
+                // One shadow bake, now that there is something to cast one.
+                renderer.shadowMap.needsUpdate = true;
+
+                // Render a frame before dismissing the overlay, so the spinner
+                // never cross-fades into an empty scene while the GPU uploads.
+                render();
+
+                revealStart = performance.now();
+                document.getElementById( 'loading' ).classList.add( 'hidden' );
+
+            }
+
+            function updateReveal() {
+
+                if ( ! revealStart ) return;
+
+                const t = Math.min( ( performance.now() - revealStart ) / REVEAL_MS, 1 );
+                const eased = 1 - Math.pow( 1 - t, 3 ); // ease-out cubic
+
+                vase.material.opacity = eased;
+                vase.scale.setScalar( SCALE_FROM + ( SCALE_TO - SCALE_FROM ) * eased );
+
+                if ( t === 1 ) {
+
+                    // Drop back to an opaque material once the fade is done, so we
+                    // stop paying for transparency sorting for the rest of the session.
+                    vase.material.transparent = false;
+                    vase.material.needsUpdate = true;
+                    revealStart = 0;
+
+                }
+
+            }
+
+            function showError( url ) {
+
+                const el = document.getElementById( 'loading' );
+                el.querySelector( '.spinner' ).style.display = 'none';
+                const label = el.querySelector( '.label' );
+                label.classList.add( 'error' );
+                label.textContent = 'Could not load the model';
+                console.error( 'Failed to load', url );
+
+            }
+
 			function addShadowedLight( x, y, z, color, intensity ) {
 
 				const directionalLight = new THREE.DirectionalLight( color, intensity );
@@ -189,6 +308,7 @@
 				camera.aspect = window.innerWidth / window.innerHeight;
 				camera.updateProjectionMatrix();
 
+				renderer.setPixelRatio( Math.min( window.devicePixelRatio, 2 ) );
 				renderer.setSize( window.innerWidth, window.innerHeight );
 
 			}
@@ -196,8 +316,10 @@
 			function animate() {
 
                 requestAnimationFrame( animate );
-                
+
                 controls.update(); // only required if controls.enableDamping = true, or if controls.autoRotate = true
+
+                updateReveal();
 
 				render();
 				// stats.update();

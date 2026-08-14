@@ -1,0 +1,17 @@
+{
+  "name": "western-chamber-tools",
+  "private": true,
+  "description": "Build scripts that turn the archival scan into the web delivery assets.",
+  "scripts": {
+    "build:mesh": "node --max-old-space-size=8192 ply2glb.js",
+    "build:texture": "node texture.js",
+    "build": "npm run build:mesh && npm run build:texture"
+  },
+  "dependencies": {
+    "@gltf-transform/core": "^4.4.2",
+    "@gltf-transform/extensions": "^4.4.2",
+    "@gltf-transform/functions": "^4.4.2",
+    "draco3dgltf": "^1.5.7",
+    "sharp": "^0.35.3"
+  }
+}
