@@ -38,11 +38,16 @@ Alongside that:
 
 ## Rebuilding the assets
 
-`models/mesh.ply` and `models/texture.png` are the archival originals and the source of truth. The files the browser downloads are generated from them:
+The archival originals are `models/mesh.ply` (57 MB) and `models/texture.png` (21 MB). They are the source of truth, but they are **not on this branch**: GitHub Pages publishes the entire tip of `main`, so keeping them here meant every visitor's deploy carried 78 MB the page never requests. They live on the `archive/scan-source` branch instead.
+
+To rebuild the delivery assets, fetch the originals first:
 
 ```bash
+git checkout origin/archive/scan-source -- models/mesh.ply models/texture.png
 cd tools && npm install && npm run build
 ```
+
+Then delete the two originals again before committing, so they do not come back to the published branch.
 
 ## Running locally
 
